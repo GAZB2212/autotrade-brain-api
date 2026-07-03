@@ -1,0 +1,133 @@
+import re
+from pathlib import Path
+from typing import Optional
+from dataclasses import dataclass, field
+
+@dataclass
+class VaultNode:
+    path: Path
+    name: str
+    title: str
+    content: str
+    tags: list = field(default_factory=list)
+    links: list = field(default_factory=list)
+    backlinks: list = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+    def summary(self, max_chars=500):
+        clean = re.sub(r'#+\s+', '', self.content)
+        clean = re.sub(r'\[\[([^\]|]+)(?:\|[^\]]+)?\]\]', r'\1', clean)
+        clean = re.sub(r'\*+([^*]+)\*+', r'\1', clean)
+        clean = re.sub(r'\n{3,}', '\n\n', clean)
+        return clean.strip()[:max_chars]
+
+@dataclass
+class GraphContext:
+    query: str
+    primary_nodes: list = field(default_factory=list)
+    connected_nodes: list = field(default_factory=list)
+    total_found: int = 0
+    def to_prompt_context(self, max_tokens=3000):
+        sections = [f"=== KNOWLEDGE BASE: '{self.query}' ===\n"]
+        seen = set()
+        budget = max_tokens * 4
+        for node in self.primary_nodes:
+            if node.name in seen: continue
+            seen.add(node.name)
+            sections.append(f"--- {node.title} ---")
+            sections.append(node.content[:budget // max(len(self.primary_nodes),1)])
+            sections.append("")
+        if self.connected_nodes:
+            sections.append("--- RELATED ---")
+            for node in self.connected_nodes[:8]:
+                if node.name in seen: continue
+                seen.add(node.name)
+                sections.append(f"\n[ {node.title} ]")
+                sections.append(node.summary(400))
+        sections.append("\n=== END ===")
+        return "\n".join(sections)
+
+class ObsidianVaultParser:
+    SKIP = {'.obsidian','.git','soul','identity','_private','templates','Templates'}
+    def __init__(self, vault_path):
+        self.vault_path = Path(vault_path)
+        self.nodes = {}
+        self._loaded = False
+    def load(self):
+        self.nodes = {}
+        for path in self._find_files():
+            node = self._parse(path)
+            if node: self.nodes[node.name.lower()] = node
+        for node in self.nodes.values():
+            for link in node.links:
+                t = self.nodes.get(link.lower())
+                if t and node.name not in t.backlinks: t.backlinks.append(node.name)
+        self._loaded = True
+        return len(self.nodes)
+    def _find_files(self):
+        files = []
+        for p in self.vault_path.rglob("*.md"):
+            parts = set(p.relative_to(self.vault_path).parts)
+            if parts & self.SKIP: continue
+            if p.name.startswith('_'): continue
+            files.append(p)
+        return sorted(files)
+    def _parse(self, path):
+        try: content = path.read_text(encoding='utf-8')
+        except: return None
+        meta, content = self._frontmatter(content)
+        title = (re.search(r'^#\s+(.+)$', content, re.MULTILINE) or [None,path.stem])
+        title = title if isinstance(title,str) else title.group(1) if hasattr(title,'group') else path.stem
+        links = []
+        for raw in re.findall(r'\[\[([^\]]+)\]\]', content):
+            p = raw.split('|')[0].split('/')[-1].split('#')[0].strip()
+            if p: links.append(p)
+        tags = re.findall(r'(?<!\w)#([a-zA-Z][a-zA-Z0-9_/-]*)', content)
+        return VaultNode(path=path,name=path.stem,title=title if isinstance(title,str) else path.stem,content=content,tags=list(set(tags)),links=list(set(links)),metadata=meta)
+    def _frontmatter(self, content):
+        if not content.startswith('---'): return {}, content
+        end = content.find('\n---', 3)
+        if end == -1: return {}, content
+        meta = {}
+        for line in content[3:end].splitlines():
+            if ':' in line:
+                k,_,v = line.partition(':')
+                meta[k.strip()] = v.strip()
+        return meta, content[end+4:].strip()
+    def search(self, query, max_hops=2, max_results=12):
+        if not self._loaded: self.load()
+        ql = query.lower()
+        terms = ql.split()
+        scored = [(self._score(n,ql,terms),n) for n in self.nodes.values()]
+        scored = [(s,n) for s,n in scored if s>0]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        primary = [n for _,n in scored[:5]]
+        connected = set()
+        frontier = list(primary)
+        for _ in range(max_hops):
+            nxt = []
+            for node in frontier:
+                for ln in node.links+node.backlinks:
+                    t = self.nodes.get(ln.lower())
+                    if t and t.name not in connected and t not in primary:
+                        connected.add(t.name); nxt.append(t)
+            frontier = nxt
+            if not frontier: break
+        conn_nodes = [self.nodes[n.lower()] for n in connected if n.lower() in self.nodes][:max_results]
+        return GraphContext(query=query,primary_nodes=primary,connected_nodes=conn_nodes,total_found=len(scored))
+    def get_node(self, name): return self.nodes.get(name.lower())
+    def _score(self, node, ql, terms):
+        s = 0.0
+        nl,tl,cl = node.name.lower(),node.title.lower(),node.content.lower()
+        if ql==nl: s+=100
+        if ql in nl: s+=50
+        if ql in tl: s+=40
+        if all(t in tl for t in terms): s+=30
+        for t in terms:
+            if t in nl: s+=15
+            if t in tl: s+=10
+            if t in cl: s+=min(cl.count(t),10)
+        for tag in node.tags:
+            if ql in tag.lower(): s+=20
+        return s
+    def stats(self):
+        return {"total_notes":len(self.nodes),"total_links":sum(len(n.links) for n in self.nodes.values()),"most_connected":sorted(self.nodes.values(),key=lambda n:len(n.links)+len(n.backlinks),reverse=True)[:5]}
