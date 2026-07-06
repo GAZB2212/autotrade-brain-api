@@ -58,7 +58,7 @@ async def search(req: SearchRequest, x_api_secret: str | None = Header(default=N
         vault_sync.ensure_ready()
         parser.load()
     if not parser.nodes: raise HTTPException(503, "Vault not loaded")
-    ctx = parser.search(req.query, req.max_hops, req.max_results)
+    ctx = parser.search(req.query, req.max_hops, req.max_results, req.agent_id)
     return SearchResponse(
         query=req.query,
         context=ctx.to_prompt_context(),

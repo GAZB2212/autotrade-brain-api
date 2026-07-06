@@ -3,6 +3,33 @@ from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, field
 
+AGENT_FOLDERS = {
+    "tom": [
+        "02-GEG/TOM",
+        "02-GEG/JAY",
+        "08-CROSS-REFERENCE",
+        "04-CROSS-REFERENCE",
+        "01-AGENTS-SHARED/CARL",
+        "00-MASTER",
+    ],
+    "jay": [
+        "02-GEG/JAY",
+        "02-GEG/TOM",
+        "08-CROSS-REFERENCE",
+        "04-CROSS-REFERENCE",
+        "00-MASTER",
+    ],
+    "default": [
+        "02-GEG",
+        "08-CROSS-REFERENCE",
+        "04-CROSS-REFERENCE",
+        "00-MASTER",
+    ]
+}
+
+def get_allowed_folders(agent_id: str) -> list:
+    return AGENT_FOLDERS.get(agent_id, AGENT_FOLDERS["default"])
+
 @dataclass
 class VaultNode:
     path: Path
@@ -93,11 +120,15 @@ class ObsidianVaultParser:
                 k,_,v = line.partition(':')
                 meta[k.strip()] = v.strip()
         return meta, content[end+4:].strip()
-    def search(self, query, max_hops=2, max_results=12):
+    def search(self, query, max_hops=2, max_results=12, agent_id="default"):
         if not self._loaded: self.load()
+        allowed = get_allowed_folders(agent_id)
+        def _allowed(node):
+            file_path = node.path.as_posix()
+            return any(folder in file_path for folder in allowed)
         ql = query.lower()
         terms = ql.split()
-        scored = [(self._score(n,ql,terms),n) for n in self.nodes.values()]
+        scored = [(self._score(n,ql,terms),n) for n in self.nodes.values() if _allowed(n)]
         scored = [(s,n) for s,n in scored if s>0]
         scored.sort(key=lambda x: x[0], reverse=True)
         primary = [n for _,n in scored[:5]]
@@ -108,7 +139,7 @@ class ObsidianVaultParser:
             for node in frontier:
                 for ln in node.links+node.backlinks:
                     t = self.nodes.get(ln.lower())
-                    if t and t.name not in connected and t not in primary:
+                    if t and _allowed(t) and t.name not in connected and t not in primary:
                         connected.add(t.name); nxt.append(t)
             frontier = nxt
             if not frontier: break
