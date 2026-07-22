@@ -2,19 +2,18 @@ import os, logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
+from typing import Optional
 from pydantic import BaseModel
-from src.graph.parser import ObsidianVaultParser
-from src.graph.vault_sync import VaultSync
+from src.api.state import parser, vault_sync
+from src.api.ask import router as ask_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-GITHUB_REPO_URL = os.environ.get("GITHUB_REPO_URL", "https://github.com/GAZB2212/autotrade-brain.git")
-VAULT_LOCAL_PATH = os.environ.get("VAULT_LOCAL_PATH", "/tmp/autotrade-brain")
 API_SECRET = os.environ.get("API_SECRET", "")
-
-vault_sync = VaultSync(GITHUB_REPO_URL, VAULT_LOCAL_PATH)
-parser = ObsidianVaultParser(VAULT_LOCAL_PATH)
+# Comma-separated list of allowed browser origins (set to the ask-jay-web domain).
+# Defaults to * so existing server-to-server consumers (ElevenLabs) are unaffected.
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,8 +24,9 @@ async def lifespan(app: FastAPI):
     vault_sync.start_background_sync()
     yield
 
-app = FastAPI(title="AutoTrade Brain API", version="1.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(title="AutoTrade Brain API", version="1.1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["*"], allow_headers=["*"])
+app.include_router(ask_router)
 
 class SearchRequest(BaseModel):
     query: str
@@ -51,7 +51,7 @@ async def health():
     return {"status":"ok","vault_notes":len(parser.nodes),"commit":vault_sync.get_commit_hash()}
 
 @app.post("/search", response_model=SearchResponse)
-async def search(req: SearchRequest, x_api_secret: str | None = Header(default=None)):
+async def search(req: SearchRequest, x_api_secret: Optional[str] = Header(default=None)):
     if not auth(x_api_secret): raise HTTPException(401, "Invalid secret")
     if not req.query.strip(): raise HTTPException(400, "Query empty")
     if not parser.nodes:
@@ -68,14 +68,14 @@ async def search(req: SearchRequest, x_api_secret: str | None = Header(default=N
     )
 
 @app.get("/node/{name}")
-async def get_node(name: str, x_api_secret: str | None = Header(default=None)):
+async def get_node(name: str, x_api_secret: Optional[str] = Header(default=None)):
     if not auth(x_api_secret): raise HTTPException(401, "Invalid secret")
     node = parser.get_node(name)
     if not node: raise HTTPException(404, f"Note '{name}' not found")
     return {"name":node.name,"title":node.title,"content":node.content,"tags":node.tags,"links":node.links,"backlinks":node.backlinks}
 
 @app.get("/stats")
-async def stats(x_api_secret: str | None = Header(default=None)):
+async def stats(x_api_secret: Optional[str] = Header(default=None)):
     if not auth(x_api_secret): raise HTTPException(401, "Invalid secret")
     s = parser.stats()
     return {"total_notes":s["total_notes"],"total_links":s["total_links"],"commit":vault_sync.get_commit_hash()}
