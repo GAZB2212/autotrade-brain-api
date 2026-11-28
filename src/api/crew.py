@@ -57,6 +57,19 @@ def outcome(agent: str, item: Outcome, authorization: str = Header(default="")):
     return {"agent": agent, "case_ref": item.case_ref, "status": "queued_for_review"}
 
 
+class OwnerQuestion(BaseModel):
+    case_ref: Annotated[Line, Field(max_length=180)]
+    scope: Annotated[Line, Field(max_length=160)]
+    question: Annotated[Line, Field(max_length=500)]
+
+
+@router.post("/crew/{agent}/owner-questions", status_code=202)
+def owner_question(agent: str, item: OwnerQuestion, authorization: str = Header(default="")):
+    require_agent(agent, authorization)
+    send_for_review("crew-question.yml", agent, item.model_dump())
+    return {"status": "queued_for_gaffer", "agent": agent, "case_ref": item.case_ref}
+
+
 class Capability(BaseModel):
     kind: Literal["tool", "skill"]
     name: Annotated[Line, Field(max_length=120)]
@@ -97,5 +110,6 @@ def catalogue(agent: str, authorization: str = Header(default="")):
     base = f"/crew/{agent}"
     return {"agent": agent, "skill": PLAYBOOKS[agent], "tools": [
         {"method": "POST", "path": base + "/outcomes", "purpose": "Submit a proposed lesson with outcome evidence"},
+        {"method": "POST", "path": base + "/owner-questions", "purpose": "Ask Gareth for a missing fact or decision through Gaffer"},
         {"method": "POST", "path": base + "/capability-requests", "purpose": "Request a missing tool or skill for Gareth to review"},
     ]}
