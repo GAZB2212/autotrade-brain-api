@@ -5,7 +5,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from pydantic import BaseModel
 from src.api.state import parser, vault_sync
-from src.api.ask import router as ask_router
+from src.api.ask import REVIEWED_RULES, router as ask_router
+from src.api.reviews import router as review_router
+from src.api.photos import router as photo_router
+from src.learning.rules import answer_for
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -27,6 +30,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AutoTrade Brain API", version="1.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 app.include_router(ask_router)
+app.include_router(review_router)
+app.include_router(photo_router)
 
 class SearchRequest(BaseModel):
     query: str
@@ -54,6 +59,12 @@ async def health():
 async def search(req: SearchRequest, x_api_secret: Optional[str] = Header(default=None)):
     if not auth(x_api_secret): raise HTTPException(401, "Invalid secret")
     if not req.query.strip(): raise HTTPException(400, "Query empty")
+    correction = answer_for(req.query, REVIEWED_RULES) if req.agent_id == "jay" and not req.context.strip() else None
+    if correction:
+        action = "Transfer to a technician. " if correction["escalate"] else ""
+        return SearchResponse(query=req.query,
+            context=action + correction["say_now"] + "\nSources: " + ", ".join(correction["sources"]),
+            nodes_found=1, connected_nodes=0, vault_commit=vault_sync.get_commit_hash())
     if not parser.nodes:
         vault_sync.ensure_ready()
         parser.load()
