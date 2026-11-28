@@ -1,0 +1,52 @@
+name: Build a Jay correction
+on:
+  workflow_dispatch:
+    inputs:
+      case_id:
+        description: Ask Jay query UUID from the review queue
+        required: true
+      model:
+        description: Exact machine model covered
+        required: true
+      questions:
+        description: Anonymised, self-contained replay question including the model
+        required: true
+      answer:
+        description: Technician-approved spoken response
+        required: true
+      source:
+        description: Supporting manual revision and page or verified service reference
+        required: true
+      escalate:
+        description: Hand this case to a technician
+        type: choice
+        options: ['true', 'false']
+      near_miss:
+        description: Similar question that must not receive this correction
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and replay
+        env:
+          REVIEW_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          python scripts/build_correction.py
+          python -m unittest discover -s tests -p 'test_corrections.py' -v
+      - name: Open a correction for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="jay/correction-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$branch"
+          git add -- src/learning/corrections
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="Jay review" -c user.email="jay-review@users.noreply.github.com" commit -m "Apply reviewed Jay correction"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Review Jay technical correction" --body "Inspect the source, spoken answer, model scope and replay cases before publishing."

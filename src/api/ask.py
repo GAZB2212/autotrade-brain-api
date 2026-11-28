@@ -16,6 +16,10 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from src.api.state import parser, vault_sync
+from src.learning.crew import apply_lesson
+from src.learning.rules import answer_for, load_rules
+
+REVIEWED_RULES = load_rules()
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -53,6 +57,10 @@ Rules:
 - Escalation script (use exactly): "That's one I want to double-check with
   our technician so I give you the right answer — can I take your number
   and I'll call you back within the hour?"
+- Historical call patterns describe what other customers reported. A staged note,
+  suspected cause or unresolved case cannot establish a diagnosis. If no verified
+  source applies to the specific model, escalate. Escalate safety-critical lift
+  and electrical faults to a technician.
 - Prices: quote exactly as written in the notes, including any VAT wording.
   If the notes give a range, give the range and add that the exact price is
   confirmed on inspection.
@@ -116,8 +124,11 @@ def _retrieve(question: str) -> tuple[str, list[str]]:
     if not parser.nodes:
         vault_sync.ensure_ready()
         parser.load()
+    lesson = apply_lesson(parser.vault_path, "jay", question)
+    if lesson:
+        return lesson, [lesson.rsplit("Source: ", 1)[-1]]
     ctx = parser.search(question, max_hops=2, max_results=8, agent_id="jay")
-    filenames = [n.path.name for n in ctx.primary_nodes]
+    filenames = [n.path.relative_to(parser.vault_path).as_posix() for n in ctx.primary_nodes]
     if not ctx.primary_nodes:
         return "", []
     return ctx.to_prompt_context(), filenames
@@ -194,22 +205,24 @@ async def ask(req: AskRequest, authorization: Optional[str] = Header(default=Non
     if not question:
         raise HTTPException(400, "Question empty")
 
-    context, retrieved_sources = _retrieve(question)
+    answer = answer_for(question, REVIEWED_RULES)
+    if answer is None:
+        context, retrieved_sources = _retrieve(question)
 
-    if not context:
-        answer = _escalation_response([])
-    else:
-        answer = None
-        for attempt in range(2):
-            try:
-                answer = _call_model(context, question)
-                break
-            except Exception as e:
-                logger.warning(f"/ask model attempt {attempt + 1} failed: {e}")
-        if answer is None:
-            answer = _escalation_response(retrieved_sources)
-        elif not answer["sources"]:
-            answer["sources"] = retrieved_sources
+        if not context:
+            answer = _escalation_response([])
+        else:
+            answer = None
+            for attempt in range(2):
+                try:
+                    answer = _call_model(context, question)
+                    break
+                except Exception as e:
+                    logger.warning(f"/ask model attempt {attempt + 1} failed: {e}")
+            if answer is None:
+                answer = _escalation_response(retrieved_sources)
+            elif not answer["sources"]:
+                answer["sources"] = retrieved_sources
 
     row_id = str(uuid.uuid4())
     answer_with_id = {"id": row_id, **answer}
