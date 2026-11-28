@@ -16,6 +16,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from src.api.state import parser, vault_sync
+from src.learning.crew import apply_lesson
 from src.learning.rules import answer_for, load_rules
 
 REVIEWED_RULES = load_rules()
@@ -123,8 +124,11 @@ def _retrieve(question: str) -> tuple[str, list[str]]:
     if not parser.nodes:
         vault_sync.ensure_ready()
         parser.load()
+    lesson = apply_lesson(parser.vault_path, "jay", question)
+    if lesson:
+        return lesson, [lesson.rsplit("Source: ", 1)[-1]]
     ctx = parser.search(question, max_hops=2, max_results=8, agent_id="jay")
-    filenames = [n.path.name for n in ctx.primary_nodes]
+    filenames = [n.path.relative_to(parser.vault_path).as_posix() for n in ctx.primary_nodes]
     if not ctx.primary_nodes:
         return "", []
     return ctx.to_prompt_context(), filenames

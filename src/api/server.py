@@ -8,7 +8,10 @@ from src.api.state import parser, vault_sync
 from src.api.ask import REVIEWED_RULES, router as ask_router
 from src.api.reviews import router as review_router
 from src.api.photos import router as photo_router
+from src.api.crew_desk import router as desk_router
+from src.api.crew import router as crew_router
 from src.learning.rules import answer_for
+from src.learning.crew import apply_lesson
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -32,6 +35,8 @@ app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=
 app.include_router(ask_router)
 app.include_router(review_router)
 app.include_router(photo_router)
+app.include_router(crew_router)
+app.include_router(desk_router)
 
 class SearchRequest(BaseModel):
     query: str
@@ -68,6 +73,10 @@ async def search(req: SearchRequest, x_api_secret: Optional[str] = Header(defaul
     if not parser.nodes:
         vault_sync.ensure_ready()
         parser.load()
+    lesson = apply_lesson(parser.vault_path, req.agent_id, req.query) if not req.context.strip() else ""
+    if lesson:
+        return SearchResponse(query=req.query, context=lesson, nodes_found=1,
+                              connected_nodes=0, vault_commit=vault_sync.get_commit_hash())
     if not parser.nodes: raise HTTPException(503, "Vault not loaded")
     ctx = parser.search(req.query, req.max_hops, req.max_results, req.agent_id)
     return SearchResponse(
@@ -78,7 +87,7 @@ async def search(req: SearchRequest, x_api_secret: Optional[str] = Header(defaul
         vault_commit=vault_sync.get_commit_hash()
     )
 
-@app.get("/node/{name}")
+@app.get("/node/{name:path}")
 async def get_node(name: str, x_api_secret: Optional[str] = Header(default=None)):
     if not auth(x_api_secret): raise HTTPException(401, "Invalid secret")
     node = parser.get_node(name)
