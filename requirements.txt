@@ -4,3 +4,4 @@ pydantic==2.8.2
 requests==2.32.3
 python-multipart==0.0.9
 anthropic>=0.116.0
+Pillow>=11.3,<14
