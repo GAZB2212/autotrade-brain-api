@@ -58,7 +58,7 @@ def outcome(agent: str, item: Outcome, authorization: str = Header(default="")):
 
 
 class OwnerQuestion(BaseModel):
-    case_ref: Annotated[Line, Field(max_length=180)]
+    case_ref: Annotated[Line, Field(max_length=180, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")]
     scope: Annotated[Line, Field(max_length=160)]
     question: Annotated[Line, Field(max_length=500)]
 
@@ -66,6 +66,8 @@ class OwnerQuestion(BaseModel):
 @router.post("/crew/{agent}/owner-questions", status_code=202)
 def owner_question(agent: str, item: OwnerQuestion, authorization: str = Header(default="")):
     require_agent(agent, authorization)
+    if item.scope.casefold() in {"all", "*"}:
+        raise HTTPException(422, "Supply the specific business or process scope")
     send_for_review("crew-question.yml", agent, item.model_dump())
     return {"status": "queued_for_gaffer", "agent": agent, "case_ref": item.case_ref}
 
